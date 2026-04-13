@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import html2canvas from "html2canvas";
 
 type ShirtView = "front" | "back" | "left" | "right";
 
@@ -28,6 +29,18 @@ type UploadedAsset = {
   height: number;
 };
 
+type SavedMockup = {
+  id: string;
+  name: string;
+  createdAt: string;
+  activeView: ShirtView;
+  garmentColor: string;
+  textureStrength: number;
+  textureZoom: number;
+  designByView: Record<ShirtView, DesignElement[]>;
+  uploadedAssets: UploadedAsset[];
+};
+
 type GraphicKey = "star" | "bolt" | "triangle" | "wave";
 
 const SHIRT_VIEWS: ShirtView[] = ["front", "back", "left", "right"];
@@ -50,6 +63,7 @@ const GRAPHICS: Record<GraphicKey, { label: string; path: string; viewBox: strin
 
 const SHIRT_IMAGE = "/images/tshirt-mock.png";
 const BRAND_LOGO = "/images/939-pro-logo.png";
+const MOCKUP_STORAGE_KEY = "tee-studio-saved-mockups";
 
 const VIEW_IMAGE_TRANSFORM: Record<ShirtView, string> = {
   front: "translateX(0) scaleX(1)",
@@ -87,7 +101,13 @@ export default function App() {
   const [textureZoom, setTextureZoom] = useState(7);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [uploadedAssets, setUploadedAssets] = useState<UploadedAsset[]>([]);
+  const [mockupName, setMockupName] = useState("My Mockup");
+  const [savedMockups, setSavedMockups] = useState<SavedMockup[]>([]);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSnapshotMode, setIsSnapshotMode] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
   const printAreaRef = useRef<HTMLDivElement | null>(null);
+  const previewRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
 
   const [designByView, setDesignByView] = useState<Record<ShirtView, DesignElement[]>>({
@@ -98,6 +118,21 @@ export default function App() {
   });
 
   const activeElements = designByView[activeView];
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(MOCKUP_STORAGE_KEY);
+      if (!raw) {
+        return;
+      }
+      const parsed = JSON.parse(raw) as SavedMockup[];
+      if (Array.isArray(parsed)) {
+        setSavedMockups(parsed);
+      }
+    } catch {
+      setSavedMockups([]);
+    }
+  }, []);
 
   const selectedElement = useMemo(
     () => activeElements.find((element) => element.id === selectedId) ?? null,
@@ -230,6 +265,73 @@ export default function App() {
     }));
   };
 
+  const persistMockups = (next: SavedMockup[]) => {
+    setSavedMockups(next);
+    localStorage.setItem(MOCKUP_STORAGE_KEY, JSON.stringify(next));
+  };
+
+  const saveMockup = () => {
+    const payload: SavedMockup = {
+      id: createId(),
+      name: mockupName.trim() || `Mockup ${savedMockups.length + 1}`,
+      createdAt: new Date().toISOString(),
+      activeView,
+      garmentColor,
+      textureStrength,
+      textureZoom,
+      designByView,
+      uploadedAssets,
+    };
+    const next = [payload, ...savedMockups].slice(0, 20);
+    persistMockups(next);
+    setActionMessage(`Saved \"${payload.name}\"`);
+  };
+
+  const loadMockup = (mockup: SavedMockup) => {
+    setActiveView(mockup.activeView);
+    setGarmentColor(mockup.garmentColor);
+    setTextureStrength(mockup.textureStrength);
+    setTextureZoom(mockup.textureZoom);
+    setDesignByView(mockup.designByView);
+    setUploadedAssets(mockup.uploadedAssets);
+    setSelectedId(null);
+    setActionMessage(`Loaded \"${mockup.name}\"`);
+  };
+
+  const deleteMockup = (id: string) => {
+    const next = savedMockups.filter((mockup) => mockup.id !== id);
+    persistMockups(next);
+  };
+
+  const exportMockup = async () => {
+    const stage = previewRef.current;
+    if (!stage) {
+      return;
+    }
+
+    setIsExporting(true);
+    setIsSnapshotMode(true);
+    setSelectedId(null);
+
+    try {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      const canvas = await html2canvas(stage, {
+        backgroundColor: null,
+        scale: 2,
+        useCORS: true,
+      });
+      const fileName = `${(mockupName.trim() || "mockup").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.png`;
+      const link = document.createElement("a");
+      link.download = fileName;
+      link.href = canvas.toDataURL("image/png");
+      link.click();
+      setActionMessage(`Exported ${fileName}`);
+    } finally {
+      setIsSnapshotMode(false);
+      setIsExporting(false);
+    }
+  };
+
   const onUploadAssets = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     if (!files.length) {
@@ -358,6 +460,35 @@ export default function App() {
         <section className={`space-y-5 rounded-2xl border p-5 ${panelTheme}`}>
           <p className={`text-sm ${mutedTextTheme}`}>Pick garment color, switch views, and position text or graphics in the print zone.</p>
 
+          <div className={`space-y-2 rounded-xl border p-3 ${isDarkMode ? "border-slate-700" : "border-slate-200"}`}>
+            <h2 className="text-sm font-medium">Save And Export</h2>
+            <input
+              type="text"
+              value={mockupName}
+              onChange={(event) => setMockupName(event.target.value)}
+              className={`w-full rounded-lg border px-3 py-2 text-sm ${inputTheme}`}
+              placeholder="Mockup name"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                className={`rounded-lg px-3 py-2 text-sm font-medium ${primaryButtonTheme}`}
+                onClick={saveMockup}
+              >
+                Save Mockup
+              </button>
+              <button
+                type="button"
+                className={`rounded-lg border px-3 py-2 text-sm font-medium ${inputTheme}`}
+                onClick={exportMockup}
+                disabled={isExporting}
+              >
+                {isExporting ? "Exporting..." : "Export PNG"}
+              </button>
+            </div>
+            {actionMessage ? <p className={`text-xs ${mutedTextTheme}`}>{actionMessage}</p> : null}
+          </div>
+
           <div className="space-y-2">
             <h2 className="text-sm font-medium">Garment Color</h2>
             <div className="flex flex-wrap gap-2">
@@ -449,6 +580,43 @@ export default function App() {
                <p className={`text-xs ${isDarkMode ? "text-slate-400" : "text-slate-500"}`}>Upload PNG, JPG, or SVG files, then click a thumbnail to place it.</p>
             )}
           </div>
+
+          <div className="space-y-2">
+            <h2 className="text-sm font-medium">Saved Mockups</h2>
+            {savedMockups.length ? (
+              <div className={`max-h-52 space-y-2 overflow-auto rounded-lg border p-2 ${isDarkMode ? "border-slate-700" : "border-slate-200"}`}>
+                {savedMockups.map((mockup) => (
+                  <div
+                    key={mockup.id}
+                    className={`flex items-center justify-between rounded-md border px-2 py-1.5 text-xs ${isDarkMode ? "border-slate-700 bg-slate-800" : "border-slate-200 bg-slate-50"}`}
+                  >
+                    <div>
+                      <p className="font-medium">{mockup.name}</p>
+                      <p className={mutedTextTheme}>{new Date(mockup.createdAt).toLocaleString()}</p>
+                    </div>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        className={`rounded-md px-2 py-1 ${isDarkMode ? "bg-cyan-500 text-slate-950" : "bg-slate-900 text-white"}`}
+                        onClick={() => loadMockup(mockup)}
+                      >
+                        Load
+                      </button>
+                      <button
+                        type="button"
+                        className={`rounded-md border px-2 py-1 ${destructiveButtonTheme}`}
+                        onClick={() => deleteMockup(mockup.id)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className={`text-xs ${mutedTextTheme}`}>Save versions of your design to reload and export later.</p>
+            )}
+          </div>
         </section>
 
         <section className={`rounded-2xl border p-5 ${panelTheme}`}>
@@ -468,7 +636,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="relative mx-auto h-[520px] w-full max-w-[430px]">
+          <div ref={previewRef} className="relative mx-auto h-[520px] w-full max-w-[430px]">
             <div className="absolute inset-0">
               <img
                 src={SHIRT_IMAGE}
@@ -524,7 +692,7 @@ export default function App() {
                 top: `${printArea.top}%`,
                 width: `${printArea.width}%`,
                 height: `${printArea.height}%`,
-                border: `2px dashed ${printAreaTone}`,
+                border: isSnapshotMode ? "none" : `2px dashed ${printAreaTone}`,
               }}
               onPointerDown={() => setSelectedId(null)}
             >
@@ -533,7 +701,7 @@ export default function App() {
                 return (
                   <div
                     key={element.id}
-                     className={`absolute cursor-grab select-none ${isSelected ? (isDarkMode ? "ring-2 ring-cyan-400" : "ring-2 ring-blue-500") : ""}`}
+                     className={`absolute cursor-grab select-none ${isSelected && !isSnapshotMode ? (isDarkMode ? "ring-2 ring-cyan-400" : "ring-2 ring-blue-500") : ""}`}
                     style={{
                       left: `${element.x}%`,
                       top: `${element.y}%`,
